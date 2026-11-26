@@ -4053,11 +4053,21 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
           if (!c) return;
           const r = lookup(clean, j, t.gloss);
           if (!r || r.span !== 1 || !r.hit.wid) return;
+          // the same letters can be another word (חֶבְרָה «компания» / חֲבֵרָה «подруга») or another meaning (כִּי «потому что» / «что»):
+          // the sentence is used only when its translation contains the word's meaning
+          if (!ruMatches(r.hit.ru || (IDX.words[r.hit.wid] || {}).ru, ru)) return;
           const he = toks.map((x, k) => k === j ? x.replace(/[ְ-ת]+/u, "___") : x).join(" ");
           (CLOZE[r.hit.wid] = CLOZE[r.hit.wid] || []).push({ s, he, token: c, ru, prefix: r.prefix });
         });
       });
     }
+  }
+  function ruMatches(meaning, sentence) {
+    const low = String(sentence || "").toLowerCase().replace(/ё/g, "е");
+    const stems = String(meaning || "").toLowerCase().replace(/ё/g, "е").replace(/\([^)]*\)/g, "").split(/[,;\/]/)
+      .map(x => x.trim().split(/\s+/)[0] || "").filter(x => x.length >= 2)
+      .map(x => x.length <= 4 ? x.slice(0, 3) : x.slice(0, Math.max(4, Math.ceil(x.length * 0.6))));
+    return !stems.length || stems.some(st => low.includes(st));
   }
   function wordCloze(w) {
     const list = CLOZE[w.id]; if (!list || !list.length) return null;
