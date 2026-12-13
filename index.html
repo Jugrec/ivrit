@@ -497,7 +497,7 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
     <div class="panel" id="todayPanel">
       <div class="row" style="justify-content:space-between"><h2>Сегодня</h2><span class="small muted" id="todayDate"></span></div>
       <div class="today">
-        <div><b id="tDue">0</b><span>к повторению</span></div>
+        <div><b id="tDue">0</b><span>в порции повторения</span></div>
         <div><b id="tDone">0</b><span>ответов сегодня</span></div>
         <div><b id="tStreak">0</b><span>дней подряд</span></div>
       </div>
@@ -1042,6 +1042,7 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
   const NIKUD = new RegExp("[" + U(0x591) + "-" + U(0x5C7) + "]", "g");
   const HEB = new RegExp("[" + U(0x5D0) + "-" + U(0x5EA) + "]");
   const DAY = 86400000, MIN = 60000;
+  const REVIEW_BATCH = 8, VOCAB_BATCH = 10;
 
   let C = null;                 // level file
   const UNITS = [];             // loaded units in order
@@ -1155,11 +1156,17 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
     return out;
   }
   const vocKnown = () => Object.keys(S.cards).filter(id => id.startsWith("v:") && isVoc(id)).length;
+  function vocabBatch() {
+    const due = vocDue().sort((a, b) => S.cards[a].due - S.cards[b].due);
+    // Leave room for two new words even when many cards are due.
+    const fresh = vocNextNew(Math.min(vocNewLeft(due.length), Math.max(2, VOCAB_BATCH - due.length)));
+    return { due: due.slice(0, VOCAB_BATCH - fresh.length), fresh };
+  }
   function renderVocPanel() {
     const p = $("vocPanel"); p.hidden = !VOC.list.length || S.placement.status !== "done";
     if (p.hidden) return;
     vocBackfill();
-    const due = vocDue().length, nw = Math.min(vocNewLeft(due), vocNextNew(1000).length), next = vocNextNew(1)[0];
+    const batch = vocabBatch(), due = batch.due.length, nw = batch.fresh.length, next = batch.fresh[0];
     $("vocTopic").textContent = next ? "Тема: " + next.topic : "";
     const info = $("vocInfo"); info.textContent = "";
     const chip = (t, cls) => info.appendChild(el("span", "chip" + (cls ? " " + cls : ""), t));
@@ -1173,8 +1180,7 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
     }
   }
   function startVocab() {
-    const due = vocDue().sort((a, b) => S.cards[a].due - S.cards[b].due).slice(0, 300);
-    const fresh = vocNextNew(vocNewLeft(due.length));
+    const { due, fresh } = vocabBatch();
     const q = due.map(id => ({ id, kind: id[0], w: VOC.byId[id.slice(2)], isNew: false }));
     // new words spread between reviews, like Anki
     fresh.forEach((w, i) => { const at = Math.min(q.length, Math.round((i + 1) * (q.length / (fresh.length + 1))) + i); q.splice(at, 0, { id: "v:" + w.id, kind: "v", w, isNew: true }); });
@@ -1322,11 +1328,11 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
     const results = [...v.first.values()].map(g => ({ ok: g > 1 }));
     const hard = [...v.first.entries()].filter(([, g]) => g === 1).map(([id]) => VOC.byId[id.slice(2)]).filter(Boolean);
     runXp0 = v.xp0;
-    const due = vocDue().length, more = vocNewLeft(due) > 0 && vocNextNew(1).length;
-    summary({ eyebrow: "Слова дня", title: quit ? "Перерыв в словах" : "Слова на сегодня пройдены",
-      text: "Карточек: " + v.first.size + ", из них новых слов: " + v.newN + ". Изучено слов всего: " + vocKnown() + " из " + VOC.list.length + "." + (due ? " Ещё ждут повторения: " + due + "." : ""),
+    const batch = vocabBatch();
+    summary({ eyebrow: "Слова дня", title: quit ? "Перерыв в словах" : "Подборка слов пройдена",
+      text: "Карточек: " + v.first.size + ", из них новых слов: " + v.newN + ". Изучено слов всего: " + vocKnown() + " из " + VOC.list.length + ".",
       results, words: hard,
-      actions: [{ label: "На главную", fn: goHome }].concat(due || more ? [{ label: "Продолжить слова", fn: startVocab }] : []) });
+      actions: [{ label: "На главную", fn: goHome }].concat(batch.due.length || batch.fresh.length ? [{ label: "Ещё подборка слов", fn: startVocab }] : []) });
   }
 
   /* ================= hoopoe mascot ================= */
@@ -1628,6 +1634,7 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
     R.queue = cfg.items.filter(it => it && it.ex);
     R.pos = cfg.pos || 0; R.results = cfg.results || []; R.requeued = new Set(cfg.requeued || []);
     if (!R.queue.length) { toast("Нет заданий"); return; }
+    if (R.lessonId && !S.lessons[R.lessonId]) { saveResume(R.pos); save(); }
     lastAct = Date.now(); runXp0 = S.xp; R.combo = 0;
     show("run"); renderItem();
   }
@@ -1754,8 +1761,8 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
       const again = (cur.k && !cur.word) ? (skillEx(cur.k, cur.id) || cur) : cur;
       R.queue.splice(Math.min(R.queue.length, R.pos + 4), 0, { ex: again, cardId: item.cardId, first: false, depth: depth + 1 });
     }
-    tick(R.mode);
-    if (R.mode === "lesson") saveResume();
+    tick();
+    if (R.lessonId && !S.lessons[R.lessonId]) saveResume(R.pos + 1);
     save();
     renderFeedback(res);
     $("b-check").disabled = false; $("b-check").textContent = "Дальше"; $("b-skip").hidden = true;
@@ -1933,6 +1940,7 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
       if (R.grade && cid) { if (res.item.prev) S.cards[cid] = res.item.prev; else delete S.cards[cid]; reviewCard(cid, 3); }
       if (R.onOverride) R.onOverride(res);
     } else { res.ok = true; res.override = true; }
+    if (R.lessonId && !S.lessons[R.lessonId]) saveResume(R.pos + 1);
     save();
     const v = $("qfb").querySelector(".verdict .vt"); if (v) v.textContent = "Верно: Claude засчитал ваш вариант"; sfx("ok");
     $("qdock").className = "dock right"; $("b-check").classList.replace("no", "ok");
@@ -1957,21 +1965,19 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
 
   /* ================= session time ================= */
   // Active time is counted between answers (gaps over 3 minutes count as 3), only while the app is visible.
-  const REVIEW_CAP = 10 * MIN;
   let lastAct = 0;
-  function today() { const d = dkey(); if (!S.day || S.day.d !== d) S.day = { d, ms: 0, rev: 0, asked: false }; return S.day; }
-  function tick(kind) {
+  function today() { const d = dkey(); if (!S.day || S.day.d !== d) S.day = { d, ms: 0, asked: false }; return S.day; }
+  function tick() {
     const now = Date.now(), t = today();
-    if (lastAct) { const dt = Math.min(now - lastAct, 3 * MIN); t.ms += dt; if (kind === "review") t.rev += dt; }
+    if (lastAct) t.ms += Math.min(now - lastAct, 3 * MIN);
     lastAct = now;
   }
   const sessMin = () => S.settings.session || 25;
   const timeUp = () => { const t = today(); return !t.asked && t.ms >= sessMin() * MIN; };
-  const reviewCapped = () => today().rev >= REVIEW_CAP;
   document.addEventListener("visibilitychange", () => { if (!document.hidden && lastAct) lastAct = Date.now(); });
   function showPause() {
     const t = today(); t.asked = true; save();
-    const lesson = R.mode === "lesson";
+    const lesson = !!R.lessonId;
     $("pzTitle").textContent = "Вы занимаетесь уже " + nmin(Math.floor(t.ms / MIN));
     $("pzText").textContent = lesson
       ? "На сегодня хватит, если хочется отдохнуть: урок сохранён, завтра он продолжится с этого места (осталось заданий: " + (R.queue.length - R.pos) + "). Если есть желание, можно продолжить урок или переключиться на лёгкую игру."
@@ -1985,14 +1991,31 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
   function leaveRun() { const r = R; R = null; save(); return r; }
 
   /* ================= lesson resume ================= */
-  function saveResume() {
-    S.resume = { id: R.lessonId, hard: R.hard, pos: R.pos + 1, at: Date.now(),
+  function saveResume(pos) {
+    S.resume = { id: R.lessonId, hard: R.hard, pos, at: Date.now(),
       queue: R.queue.map(it => ({ ex: it.ex, cardId: it.cardId, first: it.first, depth: it.depth })),
       results: R.results.map(r => ({ ex: r.ex, ok: r.ok, given: r.given, skipped: r.skipped, almost: r.almost })),
       requeued: [...R.requeued] };
   }
-  const resumeFor = (id) => S.resume && S.resume.id === id && S.resume.pos < S.resume.queue.length ? S.resume : null;
-  const resumeLeft = (z) => z.queue.length - z.pos;
+  function resumeFor(id) {
+    const z = S.resume, info = IDX.lessons[id];
+    if (!z || z.id !== id || !info || S.lessons[id]) return null;
+    if (z.phase === "theory") return z;
+    if (z.phase === "words" && Number.isInteger(z.wi) && z.wi >= 0 && z.wi < info.lesson.words.length) return z;
+    return Array.isArray(z.queue) && z.queue.length && Number.isInteger(z.pos) && z.pos >= 0 && z.pos <= z.queue.length ? z : null;
+  }
+  function saveLessonScreen(phase) {
+    const id = LS.lesson.id;
+    if (S.lessons[id]) return;
+    S.resume = { id, phase, hard: LS.hard, wi: LS.wi, at: Date.now() };
+    save();
+  }
+  function resumeLabel(z) {
+    if (z.phase === "theory") return "Продолжить теорию";
+    if (z.phase === "words") return "Продолжить с новых слов";
+    const left = z.queue.length - z.pos;
+    return left ? "Продолжить упражнения (осталось " + left + ")" : "К итогам урока";
+  }
   function lessonRunCfg(lesson, unit, hard) {
     return { mode: "lesson", requeue: true, grade: false, lessonId: lesson.id, hard,
       onDone: (results) => completeLesson(lesson, unit, results),
@@ -2000,8 +2023,12 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
   }
   function resumeLesson(id) {
     const z = resumeFor(id), info = IDX.lessons[id];
-    if (!z || !info) { S.resume = null; return openLesson(id); }
+    if (!z || z.phase === "theory") return openLesson(id);
     LS = { lesson: info.lesson, unit: info.unit, i: info.i, wi: 0, hard: z.hard };
+    if (z.phase === "words") {
+      LS.wi = z.wi; lastAct = Date.now(); renderWord(); show("words");
+      return;
+    }
     run(Object.assign(lessonRunCfg(info.lesson, info.unit, z.hard), { items: z.queue, pos: z.pos, results: z.results, requeued: z.requeued }));
   }
   function finishRun() { const r = R; R = null; save(); r.onDone(r.results, r); }
@@ -2163,10 +2190,11 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
       }
     }
     const nw = lesson.words.length;
-    LS.hard = hardMode();
-    const nEx = lesson.exercises.length + (LS.hard ? (lesson.hard || []).length : Math.min(2, (lesson.hard || []).length));
     const z = resumeFor(lesson.id);
-    $("lsNext").textContent = z ? "Продолжить упражнения (осталось " + resumeLeft(z) + ")" : nw ? "Дальше: новые слова (" + nw + ")" : "Дальше: упражнения (" + nEx + ")";
+    LS.hard = z && typeof z.hard === "boolean" ? z.hard : hardMode();
+    if (!z) saveLessonScreen("theory");
+    const nEx = lesson.exercises.length + (LS.hard ? (lesson.hard || []).length : Math.min(2, (lesson.hard || []).length));
+    $("lsNext").textContent = z && z.phase !== "theory" ? resumeLabel(z) : nw ? "Дальше: новые слова (" + nw + ")" : "Дальше: упражнения (" + nEx + ")";
     lastAct = Date.now();
     const m = $("lsMode");
     m.hidden = !LS.hard;
@@ -2199,7 +2227,13 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
       onQuit: () => openLesson(lesson.id)
     });
   }
-  function lessonNext() { tick("lesson"); if (resumeFor(LS.lesson.id)) return resumeLesson(LS.lesson.id); if (LS.lesson.words.length) { LS.wi = 0; renderWord(); show("words"); } else startLessonPractice(); }
+  function lessonNext() {
+    tick();
+    const z = resumeFor(LS.lesson.id);
+    if (z && z.phase !== "theory") return resumeLesson(LS.lesson.id);
+    if (LS.lesson.words.length) { LS.wi = 0; renderWord(); show("words"); }
+    else startLessonPractice();
+  }
   function renderWord() {
     const ids = LS.lesson.words, w = IDX.words[ids[LS.wi]];
     $("wdCount").textContent = "Слово " + (LS.wi + 1) + " из " + ids.length;
@@ -2214,6 +2248,7 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
     $("wdSay").hidden = !heVoice;
     $("wdPrev").disabled = LS.wi === 0;
     $("wdNext").textContent = "Показать перевод";
+    saveLessonScreen("words");
   }
   function startLessonPractice() {
     const { lesson, unit } = LS;
@@ -2224,7 +2259,6 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
     // words first in a light shuffle, then exercises interleaved with remaining words
     const half = Math.ceil(wordItems.length / 2);
     const items = shuffle(wordItems.slice(0, half)).concat(shuffle(exItems.concat(wordItems.slice(half))));
-    if (S.resume && S.resume.id === lesson.id) S.resume = null;
     run(Object.assign(lessonRunCfg(lesson, unit, hard), { items }));
   }
   function completeLesson(lesson, unit, results, testedOut) {
@@ -2320,29 +2354,29 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
     }
     return out;
   }
+  const reviewBatch = () => dueCards().sort((a, b) => S.cards[a].due - S.cards[b].due).slice(0, REVIEW_BATCH);
   function startReview() {
-    const ids = dueCards().sort((a, b) => S.cards[a].due - S.cards[b].due).slice(0, 60);
+    const ids = reviewBatch();
     if (!ids.length) { toast("Сейчас нечего повторять"); goHome(); return; }
     const items = ids.map(id => ({ ex: exForCard(id), cardId: id }));
-    const capped = reviewCapped();   // started again after the 10 minutes: no limit this time
     run({ mode: "review", items: interleave(items), requeue: true, grade: true,
-      shouldStop: () => !capped && reviewCapped(),
       onDone: (results) => {
-        const left = dueCards().length, nl = nextLessonAction();
-        summary({ eyebrow: "Повторение", title: left ? "10 минут повторения позади" : "Повторение на сегодня закончено", results,
-          text: (results.filter(r => r.ok).length + " из " + results.length + " верно с первой попытки.") + (left ? " Остальные карточки (" + left + ") подождут: теперь время для нового материала." : ""),
-          actions: (nl ? [nl] : []).concat(left ? [{ label: "Повторить ещё (" + left + ")", fn: startReview }] : [{ label: "Ещё упражнения", fn: startExtra }], [{ label: "На главную", fn: goHome }]) });
+        const more = reviewBatch().length, nl = nextLessonAction();
+        summary({ eyebrow: "Повторение", title: "Подборка пройдена", results,
+          actions: (nl ? [nl] : []).concat(more ? [{ label: "Ещё подборка карточек", fn: startReview }] : [{ label: "Ещё упражнения", fn: startExtra }], [{ label: "На главную", fn: goHome }]) });
       },
       onQuit: () => goHome() });
   }
   function nextLessonAction() {
     if (S.placement.status !== "done") return null;
+    const continuing = lessonContinuation();
+    if (continuing) return { label: lessonStepLabel(continuing), fn: () => planGo(continuing) };
     for (const u of UNITS) {
       if (!unitOpen(u)) continue;
       const st = lessonState(u);
       if (st.nextL) {
-        const z = resumeFor(st.nextL.id), name = (u.kind === "module" ? "Урок " + u.module + "." + (st.ls.indexOf(st.nextL) + 1) : (u.short || "Тренировка")) + ": " + st.nextL.title;
-        return z ? { label: "Продолжить " + name + " (осталось " + resumeLeft(z) + ")", fn: () => resumeLesson(st.nextL.id) } : { label: name, fn: () => openLesson(st.nextL.id) };
+        const step = lessonStep(st.nextL.id);
+        return { label: step.t + ": " + step.d, fn: () => planGo(step) };
       }
     }
     return null;
@@ -4126,19 +4160,30 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
   }
 
   /* ================= today's session ================= */
-  // One session a day built from all sections in the order input → practice → output:
-  // review, words of the day, the next lesson, a text at the learner's level, own sentences (a chain or the diary),
-  // weak skills (weekly), speaking. Targets are fixed when the plan is made; a step counts as done when its result
-  // is there, wherever it was done (from the plan or from the section itself).
+  function lessonStep(id) {
+    const { lesson, unit, i } = IDX.lessons[id];
+    return { k: "les", id, t: unit.kind === "module" ? "Урок " + unit.module + "." + (i + 1) : (unit.short || "Тренировка"), d: lesson.title, m: 12 };
+  }
+  function lessonContinuation() {
+    const id = S.resume && S.resume.id;
+    if (resumeFor(id)) return lessonStep(id);
+    const last = Object.keys(S.lessons).reduce((latest, lid) => !latest || S.lessons[lid] > S.lessons[latest] ? lid : latest, null);
+    return last && IDX.lessons[last] && outPending(last) ? lessonStep(last) : null;
+  }
+  function lessonStepLabel(step) {
+    if (S.lessons[step.id]) return "Свои фразы по уроку";
+    return resumeFor(step.id) ? "Продолжить: " + step.t.toLowerCase() : "Начать: " + step.t.toLowerCase();
+  }
+  const stepLabel = (step) => step.k === "les" ? lessonStepLabel(step) : "Дальше: " + step.t.toLowerCase();
+
+  // The daily plan starts with the course. Card batches are opened separately.
   function planBuild() {
-    const st = [], day = Math.floor(Date.now() / DAY);
-    if (dueCards().length && !reviewCapped()) st.push({ k: "rev", t: "Повторение", d: "карточки, у которых подошёл срок", m: 6 });
-    if (VOC.list.length && (vocDue().length || vocNewLeft(vocDue().length) && vocNextNew(1).length)) st.push({ k: "voc", t: "Слова дня", d: "новые слова и повторение", m: 6 });
+    const st = [], day = Math.floor(Date.now() / DAY), continuing = lessonContinuation();
     let les = null, ur = null, ut = null;
     for (const u of UNITS) {
       if (!unitOpen(u)) continue;
       const ls = lessonState(u);
-      if (ls.nextL && !les) les = { k: "les", id: ls.nextL.id, t: (u.kind === "module" ? "Урок " + u.module + "." + (ls.ls.indexOf(ls.nextL) + 1) : (u.short || "Тренировка")), d: ls.nextL.title, m: 12 };
+      if (ls.nextL && !les) les = lessonStep(ls.nextL.id);
       if (!ls.nextL && u.reading && !(S.units[u.id] || {}).reading && !ur) ur = { k: "ur", id: u.id, t: "Чтение", d: "текст модуля: " + u.reading.title, m: 6 };
       if (!ls.nextL && u.test && !(S.units[u.id] || {}).passed && !ut) ut = { k: "ut", id: u.id, t: "Контрольный тест модуля " + u.module, d: "проверка пройденного модуля", m: 8 };
     }
@@ -4146,8 +4191,8 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
     // (module test first, reading, own sentences, weak topics). A missing kind is simply skipped.
     const rd = S.read || {};
     const consAvail = !!(ut || ur || (TT && TT.some(t => ttOpen(t) && !rd[t.id])) || (STORIES && STORIES.episodes.some(t => !rd[t.id] && unlocked(t.after))));
-    const lessonDay = !!les && (!consAvail || !(S.lesDay >= day - 1));
-    if (lessonDay) { st.push(les); ut = null; ur = null; }
+    const lessonDay = !!continuing || (!!les && (!consAvail || !(S.lesDay >= day - 1)));
+    if (lessonDay) { st.push(continuing || les); ut = null; ur = null; }
     else if (ut) st.unshift(ut);   // the test goes first but never blocks the next module
     let tx = null;
     const tt = TT && TT.find(t => ttOpen(t) && !rd[t.id]);
@@ -4165,7 +4210,7 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
     if (weakDue()) st.push({ k: "weak", t: "Слабые темы", d: weakest(3).map(w => skPlain(w.k)).join(", "), m: 5 });
     if (SR && spSources().chains.length + spSources().sits.length + spSources().words.length) st.push({ k: "sp", t: "Речь", d: "скажите вслух 3 фразы", m: 3, opt: true });
     // fit the learner's session length: drop the least essential steps first (they come back as "one more step")
-    const KEEP = ["rev", "ut", "les", "voc", "ur", "read", "ch", "lis", "dia", "lee", "weak", "sp"], lim = sessMin() * 1.2 + (lessonDay ? 0 : 6);   // a consolidation day has no lesson, so it may hold a bit more
+    const KEEP = ["ut", "les", "ur", "read", "ch", "lis", "dia", "lee", "weak", "sp"], lim = sessMin() * 1.2 + (lessonDay ? 0 : 6);   // a consolidation day has no lesson, so it may hold a bit more
     while (st.length > 3 && st.reduce((a, x) => a + x.m, 0) > lim) {
       const drop = st.reduce((w, x) => KEEP.indexOf(x.k) > KEEP.indexOf(w.k) ? x : w, st[0]);
       st.splice(st.indexOf(drop), 1);
@@ -4174,8 +4219,6 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
   }
   function planDone(x, P) {
     switch (x.k) {
-      case "rev": return !dueCards().length || reviewCapped();
-      case "voc": { const due = vocDue().length; return !due && (!vocNewLeft(0) || !vocNextNew(1).length); }
       case "les": return !!S.lessons[x.id] && !outPending(x.id);
       case "ur": return !!(S.units[x.id] || {}).reading;
       case "ut": return !!(S.units[x.id] || {}).passed;
@@ -4191,8 +4234,6 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
   }
   function planGo(x) {
     switch (x.k) {
-      case "rev": return startReview();
-      case "voc": return startVocab();
       case "les": return S.lessons[x.id] && outPending(x.id) ? openWrite(outTask(x.id)) : resumeFor(x.id) ? resumeLesson(x.id) : openLesson(x.id);
       case "ur": case "ut": { const u = UNITS.find(u => u.id === x.id); return x.k === "ur" ? openReading(u) : startUnitTest(u); }
       case "read": { const t = x.tt ? TT.find(e => e.id === x.id) : x.story ? STORIES.episodes.find(e => e.id === x.id) : textsForUnit().find(e => e.id === x.id); return t ? openText(t, false) : openTexts(); }
@@ -4204,20 +4245,45 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
       case "sp": return openSpeak();
     }
   }
-  const plan = () => { const d = today(); return d.plan || null; };
+  function plan() {
+    const d = today(), P = d.plan;
+    if (!P) return null;
+    const steps = P.steps.filter(x => x.k !== "rev" && x.k !== "voc");
+    const continuing = lessonContinuation();
+    const first = steps.find(x => !planDone(x, P));
+    if (continuing && (first?.k !== "les" || first.id !== continuing.id)) {
+      P.steps = [continuing].concat(steps.filter(x => x.k !== "les" || x.id !== continuing.id));
+      delete P.fin;
+      save();
+    } else if (steps.length !== P.steps.length) {
+      P.steps = steps;
+      if (!steps.length) delete d.plan;
+      save();
+    }
+    return d.plan || null;
+  }
   const planNext = () => { const P = plan(); return P ? P.steps.find(x => !planDone(x, P)) || null : null; };
-  function planStart() { const d = today(); if (!d.plan) { d.plan = planBuild(); if (d.plan.steps.some(x => x.k === "les")) S.lesDay = Math.floor(Date.now() / DAY); save(); } const n = planNext(); if (n) planGo(n); else goHome(); }
+  function planStart() {
+    const d = today();
+    if (!plan()) {
+      d.plan = planBuild();
+      if (d.plan.steps.some(x => x.k === "les" && !S.lessons[x.id])) S.lesDay = Math.floor(Date.now() / DAY);
+      save();
+    }
+    const n = planNext();
+    if (n) planGo(n); else goHome();
+  }
   // the summary screen of any section offers the next step first while today's session is on
   function planActions(acts) {
     const P = plan(); if (!P) return acts;
     const n = planNext();
     if (!n) { if (!P.fin) { P.fin = Date.now(); save(); setTimeout(() => toast("Занятие на сегодня выполнено!"), 600); } return acts; }
-    const rest = acts.filter(a => a.fn !== goHome);
-    const outNow = n.k === "les" && S.lessons[n.id];   // the lesson is done, its own sentences are the next step
+    const label = stepLabel(n);
+    const rest = acts.filter(a => a.fn !== goHome && a.label !== label);
     if (rest.some(a => a.out)) return rest.filter(a => a.out).concat(rest.filter(a => !a.out), [{ label: "К плану занятия", fn: goHome }]);
-    return [{ label: "Дальше: " + (outNow ? "свои фразы по уроку" : n.t.toLowerCase()), fn: () => planGo(n) }].concat(rest, [{ label: "К плану занятия", fn: goHome }]);
+    return [{ label, fn: () => planGo(n) }].concat(rest, [{ label: "К плану занятия", fn: goHome }]);
   }
-  function planButton(box) { const n = plan() && planNext(); if (!n) return; const b = el("button", "btn", "Дальше: " + (n.k === "les" && S.lessons[n.id] ? "свои фразы по уроку" : n.t.toLowerCase())); b.type = "button"; b.onclick = () => planGo(n); box.appendChild(b); }
+  function planButton(box) { const n = planNext(); if (!n) return; const b = el("button", "btn", stepLabel(n)); b.type = "button"; b.onclick = () => planGo(n); box.appendChild(b); }
   function renderPlan() {
     const P = plan(), box = $("planBox");
     box.hidden = !P; if (!P) return;
@@ -4257,15 +4323,12 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
     $("b-results").hidden = p.status !== "done";
 
     // today
-    const due = dueCards().length;
+    const due = reviewBatch().length;
     const L = S.log[dkey()] || { n: 0 };
     $("tDue").textContent = due; $("tDone").textContent = L.n; $("tStreak").textContent = streak();
     $("todayDate").textContent = new Date().toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
     const acts = $("todayActions"); acts.textContent = "";
     const addBtn = (label, fn, secondary) => { const b = rich(el("button", "btn" + (secondary ? " secondary" : "")), label); b.onclick = fn; acts.appendChild(b); return b; };
-    let primaryUsed = false;
-    const capped = reviewCapped();
-    if (due && !capped && p.status !== "done") { addBtn("Повторить (" + due + ")", startReview); primaryUsed = true; }
     const t = today(), tm = Math.floor(t.ms / MIN);
     $("tTimeWrap").hidden = !t.ms;
     $("tTime").textContent = "Занятие сегодня: " + tm + " мин из " + sessMin() + (tm >= sessMin() ? ". Цель выполнена, дальше по желанию." : "");
@@ -4274,15 +4337,21 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
     if (p.status === "done") {
       // one session for the day; the sections stay available on their own below and in the menu
       const P = plan(), n = planNext();
-      if (!P) { const pv = planBuild(); if (pv.steps.length) { addBtn("Начать занятие (≈" + pv.steps.reduce((a, x) => a + x.m, 0) + " мин, шагов: " + pv.steps.length + ")", planStart); primaryUsed = true; $("planBox").hidden = false; $("planNote").textContent = "План: " + pv.steps.map(x => x.t.toLowerCase()).join(" → ") + "."; $("planList").textContent = ""; } }
-      else if (n) { addBtn("Дальше: " + (n.k === "les" && S.lessons[n.id] ? "свои фразы по уроку" : n.t.toLowerCase()), () => planGo(n)); primaryUsed = true; }
-      else { const pv = planBuild(); const fresh = pv.steps.filter(x => !["rev", "voc"].includes(x.k) && !P.steps.some(y => y.k === x.k && y.id === x.id)); if (fresh.length) addBtn("Ещё шаг: " + fresh[0].t.toLowerCase() + " (" + fresh[0].d + ")", () => { P.steps.push(fresh[0]); if (fresh[0].k === "les") S.lesDay = Math.floor(Date.now() / DAY); save(); planGo(fresh[0]); }, true); }
-      if (due && capped) addBtn("Повторить ещё (" + due + ")", startReview, true);
+      if (!P) {
+        const pv = planBuild(), first = pv.steps[0];
+        if (first) {
+          const label = first.k === "les" ? lessonStepLabel(first) : "Начать занятие (≈" + pv.steps.reduce((a, x) => a + x.m, 0) + " мин)";
+          addBtn(label, planStart);
+          $("planBox").hidden = false; $("planNote").textContent = "План: " + pv.steps.map(x => x.t.toLowerCase()).join(" → ") + "."; $("planList").textContent = "";
+        }
+      } else if (n) addBtn(stepLabel(n), () => planGo(n));
+      else { const pv = planBuild(); const fresh = pv.steps.find(x => !P.steps.some(y => y.k === x.k && y.id === x.id)); if (fresh) addBtn("Ещё шаг: " + fresh.t.toLowerCase() + " (" + fresh.d + ")", () => { P.steps.push(fresh); if (fresh.k === "les") S.lesDay = Math.floor(Date.now() / DAY); save(); planGo(fresh); }, true); }
+      if (due) addBtn("Повторить карточки (" + due + ")", startReview, true);
       const nErr = activeErrors().length;
       if (nErr >= 3) addBtn("Разобрать ошибки (" + nErr + ")", startErrors, true);
       if (Object.keys(S.cards).length) addBtn("Разминка на 5 минут", startWarmup, true);
       if (!due && Object.keys(S.cards).length) addBtn("Дополнительная практика", startExtra, true);
-    }
+    } else if (due) addBtn("Повторить карточки (" + due + ")", startReview);
     $("todayPanel").hidden = p.status !== "done" && !due;
     if (!acts.children.length) acts.appendChild(el("p", "small muted", "На сегодня всё сделано. Новые уроки появятся в следующем обновлении."));
 
@@ -4335,11 +4404,12 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
     const list = el("div", "list");
     st.ls.forEach((l, i) => {
       const done = !!S.lessons[l.id], isNext = st.nextL && st.nextL.id === l.id;
+      const resume = resumeFor(l.id);
       const b = el("button", "li"); b.type = "button"; b.disabled = !done && !isNext;
       b.appendChild(el("span", "num", u.kind === "module" ? u.module + "." + (i + 1) : String(i + 1)));
       const d = el("div"); d.appendChild(rich(el("div", "t"), l.title)); d.appendChild(el("div", "d", done ? "Можно перечитать теорию и повторить" : isNext ? l.exercises.length + " упражнений" + (l.words.length ? ", " + l.words.length + " слов" : "") : "Откроется после предыдущего урока")); b.appendChild(d);
-      b.appendChild(el("span", "chip " + (done ? "done" : isNext ? "next" : ""), done ? "Пройден" : isNext ? "Открыть" : "Закрыт"));
-      b.onclick = () => openLesson(l.id);
+      b.appendChild(el("span", "chip " + (done ? "done" : isNext ? "next" : ""), done ? "Пройден" : isNext ? (resume ? "Продолжить" : "Открыть") : "Закрыт"));
+      b.onclick = () => resume ? resumeLesson(l.id) : openLesson(l.id);
       list.appendChild(b);
     });
     if (u.reading) {
@@ -4718,7 +4788,7 @@ button.li:not(:disabled):hover .t { color: var(--accent); }
     const flipWord = () => { const fl = $("wdFlip"); fl.classList.toggle("on"); $("wdNext").textContent = fl.classList.contains("on") ? (LS.wi === LS.lesson.words.length - 1 ? "К упражнениям" : "Дальше") : "Показать перевод"; };
     $("wdFlip").onclick = flipWord;
     $("wdFlip").onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flipWord(); } };
-    $("wdNext").onclick = () => { if (!$("wdFlip").classList.contains("on")) return flipWord(); tick("lesson"); if (LS.wi < LS.lesson.words.length - 1) { LS.wi++; renderWord(); } else startLessonPractice(); };
+    $("wdNext").onclick = () => { if (!$("wdFlip").classList.contains("on")) return flipWord(); tick(); if (LS.wi < LS.lesson.words.length - 1) { LS.wi++; renderWord(); } else startLessonPractice(); };
     $("wdSay").onclick = (e) => e.stopPropagation() || speak(IDX.words[LS.lesson.words[LS.wi]].he);
     $("b-quit").onclick = quitRun;
     $("b-kbswap").onclick = () => {
